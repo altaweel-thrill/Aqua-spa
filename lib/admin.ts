@@ -1,9 +1,10 @@
-import { applicationDefault, getApps, initializeApp } from "firebase-admin/app";
+import { applicationDefault, cert, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { FieldPath, getFirestore } from "firebase-admin/firestore";
 import { randomUUID } from "node:crypto";
+import { priceMenu } from "./price-menu";
 import { demoBookings, demoCatalog } from "./demo";
-import { Booking, BookingCount, BookingStatistics, Catalog, Color, Dashboard, DateRange, OnlineCatalog, OnlineConfirmation, Service, Specialist, Status, clock, colors, dayOffset, isBookableSpecialist, isCalendarDate, minutes, occupies, onlineBookingDays, sources, statisticsPeriodLimit, statuses, today, websiteSource } from "./model";
+import { BookedService, Booking, BookingCount, BookingStatistics, Catalog, Color, Dashboard, DateRange, OnlineCatalog, OnlineConfirmation, Service, Specialist, Status, bookingServiceIds, clock, colors, dayOffset, isBookableSpecialist, isCalendarDate, minutes, occupies, onlineBookingDays, sources, statisticsPeriodLimit, statuses, today, websiteSource } from "./model";
 
 export class RequestError extends Error {
   constructor(message: string, public status = 400) { super(message); }
@@ -29,9 +30,19 @@ function demoState() {
 
 function adminApp() {
   return getApps()[0] ?? initializeApp({
-    credential: process.env.FIRESTORE_EMULATOR_HOST ? undefined : applicationDefault(),
+    credential: process.env.FIRESTORE_EMULATOR_HOST ? undefined : firebaseCredential(),
     projectId: process.env.FIREBASE_PROJECT_ID || undefined,
   });
+}
+
+function firebaseCredential() {
+  const serviceAccount = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  if (!serviceAccount) return applicationDefault();
+  try {
+    return cert(JSON.parse(serviceAccount));
+  } catch {
+    throw new Error("Invalid FIREBASE_SERVICE_ACCOUNT_JSON configuration.");
+  }
 }
 
 export async function roleFor(request: Request): Promise<Dashboard["role"]> {
@@ -78,11 +89,15 @@ export async function readOnlineCatalog(): Promise<OnlineCatalog> {
   const catalog = mode === "demo" ? demoState().catalog :
     ((await getFirestore(adminApp()).doc("settings/catalog").get()).data() as Catalog | undefined) ?? emptyCatalog;
   const bookable = catalog.specialists.filter(isBookableSpecialist);
-  const offered = new Set(bookable.flatMap((person) => person.serviceIds));
-  const services = catalog.services.filter((service) => service.active !== false && offered.has(service.id));
-  const activeIds = new Set(services.map(({ id }) => id));
+  const existing = new Set(catalog.services.map(({ id }) => id));
+  const menu = priceMenu.map((service) => catalog.services.find(({ id }) => id === service.id) ?? service);
+  const menuIds = new Set(menu.map(({ id }) => id));
+  const services = [...menu, ...catalog.services.filter(({ id }) => !menuIds.has(id))]
+    .filter((service) => service.active !== false);
+  const activeIds = new Set(services.filter(({ id, duration }) => existing.has(id) && duration > 0).map(({ id }) => id));
   return {
-    services: services.map(({ id, name, duration, buffer, price, color }) => ({ id, name, duration, buffer, price, color })),
+    services: services.map(({ id, name, nameEn, category, description, descriptionEn, duration, buffer, price, color }) =>
+      ({ id, name, nameEn, category, description, descriptionEn, duration, buffer, price, color })),
     specialists: bookable.map(({ id, name, serviceIds }) => ({ id, name, serviceIds: serviceIds.filter((serviceId) => activeIds.has(serviceId)) }))
       .filter((person) => person.serviceIds.length > 0),
   };
@@ -95,12 +110,19 @@ function onlineDate(value: unknown, now: Date) {
   return date;
 }
 
-function onlineSelection(catalog: Catalog, date: string, serviceId: string, specialistId: string) {
-  const service = catalog.services.find(({ id }) => id === serviceId);
+function serviceIdsValue(value: unknown[]) {
+  const ids = value.map(idValue);
+  if (!ids.length || new Set(ids).size !== ids.length) throw invalid();
+  return ids;
+}
+
+function onlineSelection(catalog: Catalog, date: string, serviceIds: string[], specialistId: string) {
+  const services = serviceIds.map((serviceId) => catalog.services.find(({ id }) => id === serviceId));
   const person = catalog.specialists.find(({ id }) => id === specialistId);
   const weekday = new Date(date + "T00:00:00Z").getUTCDay();
-  if (!service || service.active === false || !person || !isBookableSpecialist(person) || !person.serviceIds.includes(service.id) || !person.days.includes(weekday)) return null;
-  return { service, person };
+  if (!person || !isBookableSpecialist(person) || !person.days.includes(weekday) ||
+    !services.every((service): service is Service => !!service && service.active !== false && service.duration > 0 && person.serviceIds.includes(service.id))) return null;
+  return { person, duration: services.reduce((total, service) => total + service.duration + service.buffer, 0) };
 }
 
 function overlaps(bookings: Booking[], specialistId: string, start: number, end: number, bookingId?: string) {
@@ -114,14 +136,13 @@ function overlaps(bookings: Booking[], specialistId: string, start: number, end:
 export async function readOnlineSlots(params: URLSearchParams) {
   const now = new Date();
   const date = onlineDate(params.get("date"), now);
-  const serviceId = idValue(params.get("serviceId"));
+  const serviceIds = serviceIdsValue(params.getAll("serviceId"));
   const specialistId = idValue(params.get("specialistId"));
   const catalog = await readDashboard(date, "reception");
-  const selection = onlineSelection(catalog, date, serviceId, specialistId);
+  const selection = onlineSelection(catalog, date, serviceIds, specialistId);
   const times: string[] = [];
   if (!selection || catalog.bookings.length >= 500) return { times };
-  const { service, person } = selection;
-  const duration = service.duration + service.buffer;
+  const { person, duration } = selection;
   const earliest = date === today(now) ? minutes(riyadhTime.format(now)) + 1 : 0;
   const shiftStart = Math.max(earliest, minutes(person.start));
   for (let start = Math.ceil(shiftStart / slotStep) * slotStep; start + duration <= minutes(person.end); start += slotStep) {
@@ -183,7 +204,9 @@ function summarizeBookings({ from, to }: DateRange, catalog: Catalog, bookings: 
     for (const booking of entries) {
       result.byStatus[booking.status]++;
       if (occupies(booking.status)) {
-        count(services, booking.serviceId, serviceNames.get(booking.serviceId) ?? booking.serviceName);
+        for (const service of booking.services ?? [{ id: booking.serviceId, name: booking.serviceName }]) {
+          count(services, service.id, serviceNames.get(service.id) ?? service.name);
+        }
         count(specialists, booking.specialistId, specialistNames.get(booking.specialistId) ?? "أخصائي غير معروف");
       }
     }
@@ -197,6 +220,10 @@ function summarizeBookings({ from, to }: DateRange, catalog: Catalog, bookings: 
 }
 
 function updateCatalog(catalog: Catalog, action: string, data: Input): Catalog {
+  if (action === "importPriceMenu") {
+    const ids = new Set(catalog.services.map(({ id }) => id));
+    return { ...catalog, services: [...catalog.services, ...priceMenu.filter(({ id }) => !ids.has(id))] };
+  }
   if (action === "deleteSpecialist" || action === "restoreSpecialist") {
     const id = idValue(data.id);
     const person = catalog.specialists.find((person) => person.id === id);
@@ -211,8 +238,9 @@ function updateCatalog(catalog: Catalog, action: string, data: Input): Catalog {
   if (action === "service") {
     if (!colors.includes(data.color as Color) || (data.active !== undefined && typeof data.active !== "boolean")) throw invalid();
     const previous = catalog.services.find((service) => service.id === id);
+    const nameEn = typeof data.nameEn === "string" && data.nameEn.trim() ? label(data.nameEn) : "";
     const item: Service = {
-      id, name, duration: number(data.duration, 5, 480), buffer: number(data.buffer, 0, 120),
+      ...previous, id, name, ...(data.nameEn !== undefined ? { nameEn } : {}), duration: number(data.duration, 5, 480), buffer: number(data.buffer, 0, 120),
       price: number(data.price, 0, 99999, true), color: data.color as Color,
       active: data.active ?? previous?.active ?? true,
     };
@@ -254,19 +282,32 @@ function updateBooking(catalog: Catalog, existing: Booking[], target: Booking[],
     checkOverlap(item);
     return item;
   }
-  const service = catalog.services.find(({ id }) => id === data.serviceId);
+  const serviceIds = serviceIdsValue(Array.isArray(data.serviceIds) ? data.serviceIds : [data.serviceId]);
+  const previousIds = previous ? bookingServiceIds(previous) : [];
+  const sameServices = serviceIds.length === previousIds.length && serviceIds.every((id, index) => id === previousIds[index]);
   const specialist = catalog.specialists.find(({ id }) => id === data.specialistId);
-  if (service?.active === false && previous?.serviceId !== service.id) {
+  const services = serviceIds.map((id) => catalog.services.find((service) => service.id === id));
+  if (!services.every((service): service is Service => !!service && service.duration > 0)) throw invalid();
+  if (!sameServices && services.some((service) => service.active === false && !previousIds.includes(service.id))) {
     throw new RequestError("الخدمة غير نشطة. اختر خدمة أخرى.", 409);
   }
-  if (!service || !specialist?.serviceIds.includes(service.id)) throw new RequestError("اختر أخصائيًا يقدم الخدمة المحددة.");
+  if (!specialist || !serviceIds.every((id) => specialist.serviceIds.includes(id) || (sameServices && previous?.specialistId === specialist.id))) {
+    throw new RequestError("اختر أخصائيًا يقدم كل الخدمات المحددة.");
+  }
   const time = timeValue(data.time);
   const start = minutes(time);
-  const details = previous?.serviceId === service.id ? previous : {
-    duration: service.duration, buffer: service.buffer, serviceName: service.name, color: service.color,
+  const service = services[0];
+  const snapshots: BookedService[] = services.map(({ id, name, nameEn, duration, buffer, price, color }) =>
+    ({ id, name, ...(nameEn ? { nameEn } : {}), duration, buffer, price, color }));
+  const details = previous && sameServices ? previous : {
+    duration: snapshots.reduce((sum, item) => sum + item.duration, 0),
+    buffer: snapshots.reduce((sum, item) => sum + item.buffer, 0),
+    serviceName: snapshots.map(({ name, duration }) => snapshots.length > 1 ? `${name} (${duration})` : name).join(" + "),
+    color: service.color,
+    services: snapshots,
   };
   const end = start + details.duration + details.buffer;
-  const sameSlot = previous && previous.date === date && previous.time === time && previous.specialistId === specialist.id && previous.serviceId === service.id;
+  const sameSlot = previous && previous.date === date && previous.time === time && previous.specialistId === specialist.id && sameServices;
   if (!sameSlot && !isBookableSpecialist(specialist)) {
     throw new RequestError("الأخصائي غير متاح للحجز. اختر أخصائيًا نشطًا.", 409);
   }
@@ -280,6 +321,7 @@ function updateBooking(catalog: Catalog, existing: Booking[], target: Booking[],
     id: previous?.id ?? randomUUID(), date, time, customer: label(data.customer), phone,
     serviceId: service.id, specialistId: specialist.id, status, source: data.source as string,
     duration: details.duration, buffer: details.buffer, serviceName: details.serviceName, color: details.color,
+    ...(details.services ? { services: details.services } : {}),
   };
   checkOverlap(item);
   return item;
@@ -294,14 +336,15 @@ function phoneValue(value: unknown) {
 export async function createOnlineBooking(data: Input): Promise<OnlineConfirmation> {
   const date = onlineDate(data.date, new Date());
   const time = timeValue(data.time);
-  const serviceId = idValue(data.serviceId);
+  const serviceIds = serviceIdsValue(Array.isArray(data.serviceIds) ? data.serviceIds : [data.serviceId]);
   const specialistId = idValue(data.specialistId);
   const customer = label(data.customer);
   const phone = phoneValue(label(data.phone, 20).replace(/[٠-٩۰-۹]/g, (digit) => String(digit.charCodeAt(0) & 15)));
 
   return writeBookingDay(date, date, (catalog, _original, target) => {
     const person = catalog.specialists.find(({ id }) => id === specialistId);
-    const matching = target.find((item) => item.time === time && item.serviceId === serviceId && item.specialistId === specialistId &&
+    const matching = target.find((item) => item.time === time && item.specialistId === specialistId &&
+      bookingServiceIds(item).length === serviceIds.length && bookingServiceIds(item).every((id, index) => id === serviceIds[index]) &&
       item.phone === phone && item.customer === customer && item.source === websiteSource && occupies(item.status));
     if (matching && person) return { result: onlineConfirmation(matching, person.name) };
 
@@ -309,22 +352,22 @@ export async function createOnlineBooking(data: Input): Promise<OnlineConfirmati
     onlineDate(date, now);
     const start = minutes(time);
     if (start % slotStep !== 0 || (date === today(now) && start <= minutes(riyadhTime.format(now))) || target.length >= 500) throw unavailable();
-    const selection = onlineSelection(catalog, date, serviceId, specialistId);
-    if (!selection || start < minutes(selection.person.start) || start + selection.service.duration + selection.service.buffer > minutes(selection.person.end) ||
-      overlaps(target, specialistId, start, start + selection.service.duration + selection.service.buffer)) throw unavailable();
+    const selection = onlineSelection(catalog, date, serviceIds, specialistId);
+    if (!selection || start < minutes(selection.person.start) || start + selection.duration > minutes(selection.person.end) ||
+      overlaps(target, specialistId, start, start + selection.duration)) throw unavailable();
 
-    const booking = updateBooking(catalog, target, target, date, { action: "booking", status: "confirmed", source: websiteSource, time, serviceId, specialistId, customer, phone });
+    const booking = updateBooking(catalog, target, target, date, { action: "booking", status: "confirmed", source: websiteSource, time, serviceIds, specialistId, customer, phone });
     return { next: [...target, booking], result: onlineConfirmation(booking, selection.person.name) };
   });
 }
 
 function onlineConfirmation(booking: Booking, specialistName: string): OnlineConfirmation {
-  return { reference: booking.id, date: booking.date, time: booking.time, serviceName: booking.serviceName, specialistName };
+  return { reference: booking.id, date: booking.date, time: booking.time, serviceName: booking.serviceName, specialistName, ...(booking.services ? { services: booking.services } : {}) };
 }
 
 export async function mutate(data: Input, role: Dashboard["role"]) {
   const action = data.action;
-  if (action === "service" || action === "specialist" || action === "deleteSpecialist" || action === "restoreSpecialist") {
+  if (action === "service" || action === "specialist" || action === "importPriceMenu" || action === "deleteSpecialist" || action === "restoreSpecialist") {
     if (role !== "manager") throw forbidden();
     if (mode === "demo") {
       const demo = demoState();

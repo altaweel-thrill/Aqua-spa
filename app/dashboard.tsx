@@ -18,7 +18,7 @@ import { adminPages, isAdminPage, type AdminPage } from "../lib/admin-pages";
 import type { Language } from "../lib/i18n";
 import {
   Booking, Dashboard as DashboardData, clock, dateLabel, dayOffset, isBookableSpecialist, isCalendarDate, minutes,
-  occupies, statuses, timeLabel, today, weekdays,
+  occupies, serviceTitle, statuses, timeLabel, today, weekdays,
 } from "../lib/model";
 
 const firebaseConfig = {
@@ -72,6 +72,7 @@ function Dashboard({ initialDate, tab, requiresAuth }: { initialDate: string; ta
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [toast, setToast] = useState("");
+  const [importingMenu, setImportingMenu] = useState(false);
   const [previousTab, setPreviousTab] = useState(tab);
   const manager = data?.role === "manager";
 
@@ -173,6 +174,17 @@ function Dashboard({ initialDate, tab, requiresAuth }: { initialDate: string; ta
     }
   }
 
+  async function importMenu() {
+    setImportingMenu(true);
+    try {
+      await save({ action: "importPriceMenu" });
+    } catch {
+      setToast("تعذر استيراد قائمة الأسعار.");
+    } finally {
+      setImportingMenu(false);
+    }
+  }
+
   const editBooking = (item: Booking) => setEditor({ type: "booking", item, date });
   const calendarTab = tab === "calendar";
   const scheduleTab = calendarTab || tab === "bookings";
@@ -261,13 +273,18 @@ function Dashboard({ initialDate, tab, requiresAuth }: { initialDate: string; ta
                 add={(specialistId, time) => setEditor({ type: "booking", date, specialistId, time })} /> :
                 <BookingList bookings={visibleBookings} specialists={allSpecialists} edit={editBooking} />}
             {calendarTab && view === "grid" && <div className="legend">
-              {(data?.services ?? []).map((service) => <span key={service.id}><i className={service.color} />{service.name}</span>)}
+              {(data?.services ?? []).map((service) => <span key={service.id}><i className={service.color} />{serviceTitle(service, language)}</span>)}
             </div>}
           </section>}
 
           {restricted && <p className="notice" role="status">{t("هذه الصفحة تتطلب صلاحية المدير.")}</p>}
 
-          {tab === "services" && manager && <section className="catalog">
+          {tab === "services" && manager && <>
+            <div className="menu-import">
+              <button className="secondary" type="button" disabled={importingMenu} onClick={() => void importMenu()}>{t("استيراد قائمة الأسعار")}</button>
+              <p>{t("حدد المدة للخدمات التي لا تذكر مدتها القائمة، ثم اربط الخدمات بالأخصائيين لإتاحتها للحجز.")}</p>
+            </div>
+            <section className="catalog">
             {data?.services.length ? data.services.map((service) => <article className="catalog-card" key={service.id}>
               <div className="catalog-head">
                 <span className={'tile-icon ' + service.color}><HandHeart size={20} aria-hidden="true" /></span>
@@ -276,11 +293,12 @@ function Dashboard({ initialDate, tab, requiresAuth }: { initialDate: string; ta
                 </span>
                 <button className="icon-button" aria-label={t("تعديل") + " " + service.name} onClick={() => setEditor({ type: "service", item: service })}><ArrowUpLeft className="directional" size={18} /></button>
               </div>
-              <h2>{service.name}</h2>
-              <p><Timer size={16} />{service.duration} {t("دقيقة")}{service.buffer > 0 && " · " + service.buffer + " " + t("دقائق تجهيز")}</p>
+              <h2>{serviceTitle(service, language)}</h2>
+              <p><Timer size={16} />{service.duration > 0 ? `${service.duration} ${t("دقيقة")}${service.buffer > 0 ? " · " + service.buffer + " " + t("دقائق تجهيز") : ""}` : t("المدة غير محددة")}</p>
               <strong>{numberLabel.format(service.price)} {t("ر.س")}</strong>
             </article>) : <Empty icon={HandHeart} title={t("ما فيه خدمات مضافة")} />}
-          </section>}
+            </section>
+          </>}
 
           {tab === "specialists" && manager && <section className="catalog">
             {team.length ? team.map((person) => <article className="catalog-card" key={person.id}>
@@ -291,7 +309,7 @@ function Dashboard({ initialDate, tab, requiresAuth }: { initialDate: string; ta
               <h2>{person.name}</h2>
               <p><Timer size={16} />{timeLabel(person.start, language)} {t("إلى")} {timeLabel(person.end, language)}</p>
               <div className="tags">{person.days.length === 7 ? <span>{t("كل الأيام")}</span> : person.days.map((day) => <span key={day}>{t(weekdays[day])}</span>)}</div>
-              <div className="tags">{data?.services.filter(({ id }) => person.serviceIds.includes(id)).map((service) => <span className={service.color} key={service.id}>{service.name}</span>)}</div>
+              <div className="tags">{data?.services.filter(({ id }) => person.serviceIds.includes(id)).map((service) => <span className={service.color} key={service.id}>{serviceTitle(service, language)}</span>)}</div>
             </article>) : <Empty icon={UsersRound} title={t("ما فيه أخصائيون مضافون")} />}
           </section>}
           {tab === "specialists" && manager && <SpecialistArchive specialists={allSpecialists.filter((person) => person.deleted)}

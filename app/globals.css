@@ -335,7 +335,18 @@ html[dir=rtl] .login-submit svg:not(.login-spinner) { transform: scaleX(-1); }
 .booking-inputs label { display: grid; gap: 6px; min-width: 0; font-size: 13px; font-weight: 600; }
 .booking-inputs input, .booking-inputs select { width: 100%; min-width: 0; min-height: 44px; padding-inline-start: 10px; border: 1px solid var(--control-line); border-radius: 9px; background-color: var(--paper); color: var(--ink); font-size: 16px; font-weight: normal; }
 .booking-inputs select:disabled { background-color: var(--surface); }
-.booking-service { grid-column: 1 / -1; }
+.booking-menu { display: grid; gap: 7px; border: 0; padding: 0; }
+.booking-menu legend { font-weight: 600; font-size: 14px; padding: 0; margin-bottom: 6px; }
+.booking-menu > p { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+.booking-menu details { border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+.booking-menu summary { cursor: pointer; padding: 10px 12px; font-weight: 600; }
+.booking-menu-options { display: grid; max-height: 245px; overflow: auto; }
+.booking-menu-option { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 9px; border-top: 1px solid var(--line); padding: 9px 12px; font-size: 13px; cursor: pointer; }
+.booking-menu-option input { accent-color: var(--accent); }
+.booking-menu-option small { display: block; margin-top: 3px; color: var(--muted); }
+.booking-menu-option:has(input:checked) { background: var(--mint); }
+.booking-menu-option:has(input:disabled) { color: var(--muted); cursor: default; }
+.menu-import { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 16px; color: var(--muted); }
 .booking-duration { display: flex; align-items: flex-start; gap: 8px; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .booking-duration svg { margin-block-start: 2px; color: var(--accent); }
 .booking-duration strong { color: var(--ink); }

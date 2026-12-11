@@ -27,4 +27,10 @@ firebase deploy --only firestore:rules --project YOUR_FIREBASE_PROJECT_ID
 سجّل الدخول بعد تعيين الدور. ابدأ بإضافة خدمة، ثم اربطها بأخصائي من صفحة الأخصائيين، وبعدها أضف المواعيد.
 
 يسجّل الخادم حجوزات كل يوم في مستند بتوقيت الرياض. معاملات Firestore تمنع تداخل حجوزات الأخصائي وتحسب وقت التجهيز ضمن الفترة المحجوزة. يدعم الإصدار مواعيد ضمن يوم واحد وأوقات دوام أسبوعية. الوضع الافتراضي عند تشغيل نسخة الإنتاج هو Firebase.
+
+## النشر على DigitalOcean App Platform
+
+1. من **Settings → Environment Variables** أضف متغيرات `NEXT_PUBLIC_FIREBASE_*` الموجودة في `.env.example` باستخدام قيم إعداد تطبيق الويب في Firebase. اختر **Build and Run Time** لضمان توفرها عند تنفيذ `next build`.
+2. أضف `FIREBASE_PROJECT_ID` في نطاق **Run Time**. إذا لم تتوفر Application Default Credentials على الخادم، أضف `FIREBASE_SERVICE_ACCOUNT_JSON` في نطاق **Run Time** مع تفعيل **Encrypt**، وضع فيه محتوى ملف JSON لحساب الخدمة. احتفظ بملف الحساب خارج Git.
+3. أعد بناء التطبيق ونشره بعد حفظ المتغيرات.
 # Aqua-spa

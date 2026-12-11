@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useLanguage } from "./language";
 import { CalendarPlus, HandHeart, UserRound, X } from "lucide-react";
-import { Booking, Color, Dashboard, Service, Specialist, colorLabels, colors, isBookableSpecialist, sources, statuses, weekdays } from "../lib/model";
+import { Booking, Color, Dashboard, Service, Specialist, bookingServiceIds, colorLabels, colors, serviceTitle, isBookableSpecialist, sources, statuses, weekdays } from "../lib/model";
 
 export type EditorState =
   | { type: "booking"; item?: Booking; date: string; time?: string; specialistId?: string }
@@ -14,7 +14,7 @@ export default function Editor({ state, data, onClose, onSave }: {
   state: EditorState; data: Dashboard; onClose: () => void;
   onSave: (body: Record<string, unknown>) => Promise<void>;
 }) {
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
   const dialog = useRef<HTMLDialogElement>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -30,10 +30,12 @@ export default function Editor({ state, data, onClose, onSave }: {
     ? { booking: "تعديل موعد", service: "تعديل خدمة", specialist: "تعديل أخصائي" }[state.type]
     : { booking: "إضافة موعد", service: "إضافة خدمة", specialist: "إضافة أخصائي" }[state.type]);
   const Icon = { booking: CalendarPlus, service: HandHeart, specialist: UserRound }[state.type];
+  const multiple = booking?.services && booking.services.length > 1 ? booking.services : undefined;
+  const requiredServices = multiple && booking ? bookingServiceIds(booking) : serviceId ? [serviceId] : [];
   const available = data.specialists.filter((person) =>
     (person.id === booking?.specialistId && serviceId === booking.serviceId) ||
-    (isBookableSpecialist(person) && (!serviceId || person.serviceIds.includes(serviceId))));
-  const bookingServices = data.services.filter((service) => service.active !== false || service.id === booking?.serviceId);
+    (isBookableSpecialist(person) && requiredServices.every((id) => person.serviceIds.includes(id))));
+  const bookingServices = data.services.filter((service) => service.duration > 0 && (service.active !== false || service.id === booking?.serviceId));
 
   useEffect(() => { dialog.current?.showModal(); }, []);
 
@@ -42,7 +44,10 @@ export default function Editor({ state, data, onClose, onSave }: {
     if (confirmDelete || busy) return;
     const values = new FormData(event.currentTarget);
     const body: Record<string, unknown> = { action: state.type, id: item?.id, ...Object.fromEntries(values) };
-    if (state.type === "booking") body.originalDate = booking?.date ?? body.date;
+    if (state.type === "booking") {
+      body.originalDate = booking?.date ?? body.date;
+      if (multiple) body.serviceIds = multiple.map(({ id }) => id);
+    }
     if (state.type === "service") {
       for (const key of ["duration", "buffer", "price"]) body[key] = Number(values.get(key));
       body.color = color;
@@ -93,6 +98,7 @@ export default function Editor({ state, data, onClose, onSave }: {
             <div className="field-grid">
               <label>{t("اسم العميل")}<input name="customer" defaultValue={booking?.customer} required maxLength={80} /></label>
               <label>{t("رقم الجوال")}<input name="phone" type="tel" dir="ltr" placeholder="05XXXXXXXX" defaultValue={booking?.phone} maxLength={20} required /></label>
+              {multiple ? <label>{t("الخدمات")}<span>{multiple.map((service) => `${serviceTitle(service, language)} (${service.duration} ${t("دقيقة")})`).join(" + ")}</span></label> :
               <label>{t("الخدمة")}<select name="serviceId" value={serviceId} onChange={(event) => {
                 const next = event.target.value;
                 setServiceId(next);
@@ -100,9 +106,9 @@ export default function Editor({ state, data, onClose, onSave }: {
               }} required>
                 <option value="">{t("اختر خدمة")}</option>
                 {bookingServices.map((service) => <option key={service.id} value={service.id}>
-                  {service.name} · {service.duration} {t("دقيقة")}{service.active === false && " · " + t("غير نشطة")}
+                  {serviceTitle(service, language)} · {service.duration} {t("دقيقة")}{service.active === false && " · " + t("غير نشطة")}
                 </option>)}
-              </select></label>
+              </select></label>}
               <label>{t("الأخصائي")}<select name="specialistId" value={specialistId} onChange={(event) => setSpecialistId(event.target.value)} required>
                 <option value="">{t("اختر أخصائيًا")}</option>
                 {available.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
@@ -115,8 +121,9 @@ export default function Editor({ state, data, onClose, onSave }: {
           </>}
           {state.type === "service" && <>
             <label>{t("اسم الخدمة")}<input name="name" defaultValue={service?.name} required maxLength={80} /></label>
+            <label>{t("اسم الخدمة بالإنجليزي")}<input name="nameEn" dir="ltr" defaultValue={service?.nameEn} maxLength={80} /></label>
             <div className="field-grid">
-              <label>{t("مدة الجلسة بالدقائق")}<input name="duration" type="number" min={5} max={480} defaultValue={service?.duration ?? 60} required /></label>
+              <label>{t("مدة الجلسة بالدقائق")}<input name="duration" type="number" min={5} max={480} defaultValue={service?.duration === 0 ? "" : service?.duration ?? 60} required /></label>
               <label>{t("التجهيز بعد الجلسة بالدقائق")}<input name="buffer" type="number" min={0} max={120} defaultValue={service?.buffer ?? 10} required /></label>
               <label>{t("السعر بالريال")}<input name="price" type="number" min={0} max={99999} step="0.01" defaultValue={service?.price} required /></label>
               <label>{t("حالة الخدمة")}<select name="active" defaultValue={service?.active === false ? "false" : "true"}>
@@ -144,7 +151,7 @@ export default function Editor({ state, data, onClose, onSave }: {
             <fieldset><legend>{t("الخدمات التي يقدمها")}</legend>
               {!data.services.length && <p className="notice">{t("أضف خدمة أولًا من صفحة الخدمات.")}</p>}
               <div className="check-list">{data.services.map((service) =>
-                <label key={service.id}><input type="checkbox" name="serviceIds" value={service.id} defaultChecked={specialist?.serviceIds.includes(service.id)} />{service.name}</label>
+                <label key={service.id}><input type="checkbox" name="serviceIds" value={service.id} defaultChecked={specialist?.serviceIds.includes(service.id)} />{serviceTitle(service, language)}{service.duration > 0 ? ` · ${service.duration} ${t("دقيقة")}` : ""}</label>
               )}</div>
             </fieldset>
           </>}
