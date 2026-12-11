@@ -134,6 +134,7 @@ const english: Readonly<Record<string, string>> = {
   "ما فيه أخصائيون مضافون": "No specialists added",
   "إخفاء الإشعار": "Dismiss notification",
   "أضف الأخصائيين لعرض تقويم المواعيد.": "Add specialists to view their schedules.",
+  "لا توجد ساعات عمل أو مواعيد في هذا اليوم.": "There are no working hours or appointments on this day.",
   "الوقت": "Time",
   "ما فيه حجوزات تطابق العرض الحالي.": "No bookings match this view.",
   "العميل": "Customer",

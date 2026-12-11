@@ -364,20 +364,21 @@ function Timeline({ date, specialists, bookings, edit, add }: {
 }) {
   const { language, t } = useLanguage();
   if (!specialists.length) return <Empty icon={UsersRound} title={t("أضف الأخصائيين لعرض تقويم المواعيد.")} />;
-  const tracks = new Map(specialists.map((person) => [person.id, shiftWindows(person, date)]));
+  const tracks = new Map(specialists.map((person) => [person.id, isBookableSpecialist(person) ? shiftWindows(person, date) : []]));
   const windows = [...tracks.values()].flat();
-  const timelineBookings = bookings.filter((booking) => occupies(booking.status)).map((booking) => {
+  const timelineBookings = bookings.filter((booking) => tracks.has(booking.specialistId) && occupies(booking.status)).map((booking) => {
     const continuation = booking.date !== date;
     const start = minutes(booking.time) - (continuation ? dayMinutes : 0);
     const end = start + booking.duration + (continuation ? booking.buffer : 0);
     return { booking, continuation, start: Math.max(0, start), end: Math.min(dayMinutes, end) };
   });
-  const startHour = Math.floor(Math.min(600, ...windows.map(({ start }) => start), ...timelineBookings.map(({ start }) => start)) / 60);
-  const endHour = Math.ceil(Math.min(dayMinutes, Math.max(1320, ...windows.map(({ end }) => end), ...timelineBookings.map(({ end }) => end))) / 60);
-  const hours = Array.from({ length: endHour - startHour }, (_, index) => startHour + index);
+  const visibleIntervals = [...windows, ...timelineBookings];
+  const hours = Array.from({ length: dayMinutes / 60 }, (_, hour) => hour * 60).filter((hour) =>
+    visibleIntervals.some(({ start, end }) => start < hour + 60 && end > hour));
+  if (!hours.length) return <Empty icon={CalendarClock} title={t("لا توجد ساعات عمل أو مواعيد في هذا اليوم.")} />;
   const size = 68;
   const height = size * hours.length;
-  const position = (time: number) => (time - startHour * 60) * size / 60;
+  const position = (time: number) => hours.reduce((offset, hour) => offset + Math.min(60, Math.max(0, time - hour)), 0) * size / 60;
   return <div className="timeline-scroll">
     <div className="timeline" style={{ gridTemplateColumns: '74px repeat(' + specialists.length + ', minmax(155px, 1fr))' }}>
       <div className="hour-head">{t("الوقت")}</div>
@@ -385,14 +386,13 @@ function Timeline({ date, specialists, bookings, edit, add }: {
         <span className={'person-avatar ' + ["mint", "lilac", "sand", "blue"][index % 4]}>{initials(person.name)}</span>
         <div><strong>{person.name}</strong><span>{appointmentCount(bookings.filter((booking) => booking.specialistId === person.id && occupies(booking.status)).length, language)}</span></div>
       </div>)}
-      <div className="hour-col">{hours.map((hour) => <div key={hour} style={{ height: size }}>{timeLabel(clock(hour * 60), language)}</div>)}</div>
+      <div className="hour-col">{hours.map((hour) => <div key={hour} style={{ height: size }}>{timeLabel(clock(hour), language)}</div>)}</div>
       {specialists.map((person) => <div className="person-track" key={person.id} style={{ height }}>
-        {hours.map((hour) => {
-          const hourStart = hour * 60;
+        {hours.map((hourStart) => {
           const window = tracks.get(person.id)?.find(({ start, end }) => start < hourStart + 60 && end > hourStart);
           const possible = Math.max(hourStart, window?.start ?? 0);
-          const canBook = isBookableSpecialist(person) && Boolean(window);
-          return <button type="button" tabIndex={canBook ? 0 : -1} key={hour} disabled={!canBook} className="slot" style={{ height: size }}
+          const canBook = Boolean(window);
+          return <button type="button" tabIndex={canBook ? 0 : -1} key={hourStart} disabled={!canBook} className="slot" style={{ height: size }}
             aria-label={t("إضافة موعد مع") + " " + person.name + " " + t("الساعة") + " " + timeLabel(clock(possible), language)} onClick={() => add(person.id, clock(possible))}><Plus size={17} /></button>;
         })}
         {timelineBookings.filter(({ booking }) => booking.specialistId === person.id).map(({ booking, continuation, start, end }) =>
