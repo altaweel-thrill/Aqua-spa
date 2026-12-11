@@ -119,12 +119,12 @@ export async function readOnlineCatalog(): Promise<OnlineCatalog> {
     ((await getFirestore(adminApp()).doc("settings/catalog").get()).data() as Catalog | undefined) ?? emptyCatalog;
   const catalog = initializeCatalog(stored);
   const bookable = catalog.specialists.filter(isBookableSpecialist);
-  const services = catalog.services.filter(isBookableService);
-  const activeIds = new Set(services.map(({ id }) => id));
+  const services = catalog.services.filter((service) => !service.archived && service.active !== false);
+  const activeIds = services.filter(isBookableService).map(({ id }) => id);
   return {
     services: services.map(({ id, name, nameEn, category, description, descriptionEn, duration, buffer, price, color }) =>
       ({ id, name, nameEn, category, description, descriptionEn, duration, buffer, price, color })),
-    specialists: bookable.map((person) => ({ id: person.id, name: person.name, serviceIds: [...activeIds].filter((id) => providesService(person, id)) }))
+    specialists: bookable.map((person) => ({ id: person.id, name: person.name, serviceIds: activeIds.filter((id) => providesService(person, id)) }))
       .filter((person) => person.serviceIds.length > 0),
   };
 }

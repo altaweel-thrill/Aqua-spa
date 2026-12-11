@@ -127,7 +127,11 @@ export default function BookingForm({ initialDate }: { initialDate: string }) {
         <p>{t("الأسعار شاملة ضريبة القيمة المضافة.")}</p>
         {[...menu].map(([category, options], index) => <details key={category} open={index === 0 ? true : undefined}>
           <summary>{t(category)}</summary>
-          <div className="booking-menu-options">{options.map((option) => <label className="booking-menu-option" key={option.id}>
+          <div className="booking-menu-options">{options.map((option) => option.duration <= 0 ?
+            <div className="booking-menu-option booking-menu-price-only" key={option.id}>
+              <strong>{serviceTitle(option, language)}</strong>
+              <strong>{number.format(option.price)} {t("ر.س")}</strong>
+            </div> : <label className="booking-menu-option" key={option.id}>
             <input type="checkbox" value={option.id} disabled={!bookableIds.has(option.id)} checked={serviceIds.includes(option.id)} onChange={(event) => {
               const next = event.target.checked ? [...serviceIds, option.id] : serviceIds.filter((id) => id !== option.id);
               setServices(next);

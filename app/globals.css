@@ -346,7 +346,7 @@ html[dir=rtl] .login-submit svg:not(.login-spinner) { transform: scaleX(-1); }
 .booking-menu-option small { display: block; margin-top: 3px; color: var(--muted); }
 .booking-menu-option:has(input:checked) { background: var(--mint); }
 .booking-menu-option:has(input:disabled) { color: var(--muted); cursor: default; }
-.menu-help { margin-bottom: 16px; color: var(--muted); }
+.booking-menu-price-only { grid-template-columns: minmax(0, 1fr) auto; cursor: default; }
 .booking-duration { display: flex; align-items: flex-start; gap: 8px; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .booking-duration svg { margin-block-start: 2px; color: var(--accent); }
 .booking-duration strong { color: var(--ink); }

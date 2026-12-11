@@ -270,7 +270,6 @@ function Dashboard({ initialDate, tab, requiresAuth }: { initialDate: string; ta
           {restricted && <p className="notice" role="status">{t("هذه الصفحة تتطلب صلاحية المدير.")}</p>}
 
           {tab === "services" && manager && <>
-            {currentServices.some(({ duration }) => duration === 0) && <p className="menu-help">{t("حدد المدة للخدمات التي لا تذكر مدتها القائمة، ثم اربط الخدمات بالأخصائيين لإتاحتها للحجز.")}</p>}
             <section className="catalog">
             {currentServices.length ? currentServices.map((service) => <article className="catalog-card" key={service.id}>
               <div className="catalog-head">
@@ -281,7 +280,7 @@ function Dashboard({ initialDate, tab, requiresAuth }: { initialDate: string; ta
                 <button className="icon-button" aria-label={t("تعديل") + " " + service.name} onClick={() => setEditor({ type: "service", item: service })}><ArrowUpLeft className="directional" size={18} /></button>
               </div>
               <h2>{serviceTitle(service, language)}</h2>
-              <p><Timer size={16} />{service.duration > 0 ? `${service.duration} ${t("دقيقة")}${service.buffer > 0 ? " · " + service.buffer + " " + t("دقائق تجهيز") : ""}` : t("المدة غير محددة")}</p>
+              {service.duration > 0 && <p><Timer size={16} />{service.duration} {t("دقيقة")}{service.buffer > 0 && ` · ${service.buffer} ${t("دقائق تجهيز")}`}</p>}
               <strong>{numberLabel.format(service.price)} {t("ر.س")}</strong>
             </article>) : <Empty icon={HandHeart} title={t("ما فيه خدمات مضافة")} />}
             </section>
