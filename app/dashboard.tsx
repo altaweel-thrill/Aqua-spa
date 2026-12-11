@@ -17,8 +17,8 @@ import { LanguageSwitch, useLanguage } from "./language";
 import { adminPages, isAdminPage, type AdminPage } from "../lib/admin-pages";
 import type { Language } from "../lib/i18n";
 import {
-  Booking, Dashboard as DashboardData, clock, dateLabel, dayOffset, isBookableSpecialist, isCalendarDate, minutes,
-  occupies, serviceTitle, statuses, timeLabel, today, weekdays,
+  Booking, Dashboard as DashboardData, clock, dateLabel, dayMinutes, dayOffset, isBookableService, isBookableSpecialist, isCalendarDate, minutes,
+  occupies, serviceTitle, shiftWindows, statuses, timeLabel, today, weekdays,
 } from "../lib/model";
 
 const firebaseConfig = {
@@ -72,7 +72,6 @@ function Dashboard({ initialDate, tab, requiresAuth }: { initialDate: string; ta
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [toast, setToast] = useState("");
-  const [importingMenu, setImportingMenu] = useState(false);
   const [previousTab, setPreviousTab] = useState(tab);
   const manager = data?.role === "manager";
 
@@ -127,15 +126,16 @@ function Dashboard({ initialDate, tab, requiresAuth }: { initialDate: string; ta
   }, [toast]);
 
   const bookings = (data?.bookings ?? []).filter((item) => item.date === date);
+  const carriedBookings = (data?.carriedBookings ?? []).filter((item) => item.date === dayOffset(date, -1));
   const allSpecialists = data?.specialists ?? [];
   const team = allSpecialists.filter((person) => !person.deleted);
-  const bookingSpecialists = new Set(bookings.map((booking) => booking.specialistId));
+  const bookingSpecialists = new Set([...bookings, ...carriedBookings].map((booking) => booking.specialistId));
   const scheduleSpecialists = allSpecialists.filter((person) => isBookableSpecialist(person) || bookingSpecialists.has(person.id));
   const selectedSpecialist = scheduleSpecialists.some((person) => person.id === filter) ? filter : "all";
   const visibleBookings = bookings.filter((item) => (selectedSpecialist === "all" || selectedSpecialist === item.specialistId)
     && (!query.trim() || item.customer.toLowerCase().includes(query.trim().toLowerCase()) || item.phone.includes(query.trim())));
   const specialists = scheduleSpecialists.filter((person) => selectedSpecialist === "all" || selectedSpecialist === person.id);
-  const working = team.filter((person) => isBookableSpecialist(person) && person.days.includes(new Date(date + "T00:00:00Z").getUTCDay())).length;
+  const working = team.filter((person) => isBookableSpecialist(person) && shiftWindows(person, date).length).length;
   const stats = [
     { label: "إجمالي المواعيد", value: bookings.length, icon: CalendarDays, color: "mint" },
     { label: "المواعيد المؤكدة", value: bookings.filter((booking) => booking.status === "confirmed").length, icon: CalendarCheck, color: "lilac" },
@@ -174,17 +174,7 @@ function Dashboard({ initialDate, tab, requiresAuth }: { initialDate: string; ta
     }
   }
 
-  async function importMenu() {
-    setImportingMenu(true);
-    try {
-      await save({ action: "importPriceMenu" });
-    } catch {
-      setToast("تعذر استيراد قائمة الأسعار.");
-    } finally {
-      setImportingMenu(false);
-    }
-  }
-
+  const currentServices = (data?.services ?? []).filter((service) => !service.archived);
   const editBooking = (item: Booking) => setEditor({ type: "booking", item, date });
   const calendarTab = tab === "calendar";
   const scheduleTab = calendarTab || tab === "bookings";
@@ -269,23 +259,20 @@ function Dashboard({ initialDate, tab, requiresAuth }: { initialDate: string; ta
               </div>
             </div>
             {!data && loading ? <Empty icon={CalendarClock} title={t("جاري تحميل المواعيد…")} /> :
-              calendarTab && view === "grid" ? <Timeline date={date} specialists={specialists} bookings={visibleBookings} edit={editBooking}
+              calendarTab && view === "grid" ? <Timeline date={date} specialists={specialists} bookings={[...visibleBookings, ...carriedBookings]} edit={editBooking}
                 add={(specialistId, time) => setEditor({ type: "booking", date, specialistId, time })} /> :
                 <BookingList bookings={visibleBookings} specialists={allSpecialists} edit={editBooking} />}
             {calendarTab && view === "grid" && <div className="legend">
-              {(data?.services ?? []).map((service) => <span key={service.id}><i className={service.color} />{serviceTitle(service, language)}</span>)}
+              {currentServices.filter(isBookableService).map((service) => <span key={service.id}><i className={service.color} />{serviceTitle(service, language)}</span>)}
             </div>}
           </section>}
 
           {restricted && <p className="notice" role="status">{t("هذه الصفحة تتطلب صلاحية المدير.")}</p>}
 
           {tab === "services" && manager && <>
-            <div className="menu-import">
-              <button className="secondary" type="button" disabled={importingMenu} onClick={() => void importMenu()}>{t("استيراد قائمة الأسعار")}</button>
-              <p>{t("حدد المدة للخدمات التي لا تذكر مدتها القائمة، ثم اربط الخدمات بالأخصائيين لإتاحتها للحجز.")}</p>
-            </div>
+            {currentServices.some(({ duration }) => duration === 0) && <p className="menu-help">{t("حدد المدة للخدمات التي لا تذكر مدتها القائمة، ثم اربط الخدمات بالأخصائيين لإتاحتها للحجز.")}</p>}
             <section className="catalog">
-            {data?.services.length ? data.services.map((service) => <article className="catalog-card" key={service.id}>
+            {currentServices.length ? currentServices.map((service) => <article className="catalog-card" key={service.id}>
               <div className="catalog-head">
                 <span className={'tile-icon ' + service.color}><HandHeart size={20} aria-hidden="true" /></span>
                 <span className={'status service-status' + (service.active === false ? '' : ' confirmed')}>
@@ -307,9 +294,9 @@ function Dashboard({ initialDate, tab, requiresAuth }: { initialDate: string; ta
                 <button className="icon-button" aria-label={t("تعديل") + " " + person.name} onClick={() => setEditor({ type: "specialist", item: person })}><ArrowUpLeft className="directional" size={18} /></button>
               </div>
               <h2>{person.name}</h2>
-              <p><Timer size={16} />{timeLabel(person.start, language)} {t("إلى")} {timeLabel(person.end, language)}</p>
+              <p><Timer size={16} />{timeLabel(person.start, language)} {t("إلى")} {timeLabel(person.end, language)}{person.end < person.start && ` (${t("اليوم التالي")})`}</p>
               <div className="tags">{person.days.length === 7 ? <span>{t("كل الأيام")}</span> : person.days.map((day) => <span key={day}>{t(weekdays[day])}</span>)}</div>
-              <div className="tags">{data?.services.filter(({ id }) => person.serviceIds.includes(id)).map((service) => <span className={service.color} key={service.id}>{serviceTitle(service, language)}</span>)}</div>
+              <div className="tags">{person.allServices ? <span>{t("كل الخدمات")}</span> : currentServices.filter(({ id }) => person.serviceIds.includes(id)).map((service) => <span className={service.color} key={service.id}>{serviceTitle(service, language)}</span>)}</div>
             </article>) : <Empty icon={UsersRound} title={t("ما فيه أخصائيون مضافون")} />}
           </section>}
           {tab === "specialists" && manager && <SpecialistArchive specialists={allSpecialists.filter((person) => person.deleted)}
@@ -378,10 +365,16 @@ function Timeline({ date, specialists, bookings, edit, add }: {
 }) {
   const { language, t } = useLanguage();
   if (!specialists.length) return <Empty icon={UsersRound} title={t("أضف الأخصائيين لعرض تقويم المواعيد.")} />;
-  const weekday = new Date(date + "T00:00:00Z").getUTCDay();
-  const timelineBookings = bookings.filter((booking) => occupies(booking.status));
-  const startHour = Math.floor(Math.min(600, ...specialists.map((person) => minutes(person.start)), ...timelineBookings.map((booking) => minutes(booking.time))) / 60);
-  const endHour = Math.ceil(Math.max(1320, ...specialists.map((person) => minutes(person.end)), ...timelineBookings.map((booking) => minutes(booking.time) + booking.duration)) / 60);
+  const tracks = new Map(specialists.map((person) => [person.id, shiftWindows(person, date)]));
+  const windows = [...tracks.values()].flat();
+  const timelineBookings = bookings.filter((booking) => occupies(booking.status)).map((booking) => {
+    const continuation = booking.date !== date;
+    const start = minutes(booking.time) - (continuation ? dayMinutes : 0);
+    const end = start + booking.duration + (continuation ? booking.buffer : 0);
+    return { booking, continuation, start: Math.max(0, start), end: Math.min(dayMinutes, end) };
+  });
+  const startHour = Math.floor(Math.min(600, ...windows.map(({ start }) => start), ...timelineBookings.map(({ start }) => start)) / 60);
+  const endHour = Math.ceil(Math.min(dayMinutes, Math.max(1320, ...windows.map(({ end }) => end), ...timelineBookings.map(({ end }) => end))) / 60);
   const hours = Array.from({ length: endHour - startHour }, (_, index) => startHour + index);
   const size = 68;
   const height = size * hours.length;
@@ -397,15 +390,16 @@ function Timeline({ date, specialists, bookings, edit, add }: {
       {specialists.map((person) => <div className="person-track" key={person.id} style={{ height }}>
         {hours.map((hour) => {
           const hourStart = hour * 60;
-          const possible = Math.max(hourStart, minutes(person.start));
-          const canBook = isBookableSpecialist(person) && person.days.includes(weekday) && possible < Math.min(hourStart + 60, minutes(person.end));
+          const window = tracks.get(person.id)?.find(({ start, end }) => start < hourStart + 60 && end > hourStart);
+          const possible = Math.max(hourStart, window?.start ?? 0);
+          const canBook = isBookableSpecialist(person) && Boolean(window);
           return <button type="button" tabIndex={canBook ? 0 : -1} key={hour} disabled={!canBook} className="slot" style={{ height: size }}
             aria-label={t("إضافة موعد مع") + " " + person.name + " " + t("الساعة") + " " + timeLabel(clock(possible), language)} onClick={() => add(person.id, clock(possible))}><Plus size={17} /></button>;
         })}
-        {timelineBookings.filter((item) => item.specialistId === person.id).map((booking) =>
+        {timelineBookings.filter(({ booking }) => booking.specialistId === person.id).map(({ booking, continuation, start, end }) =>
           <button onClick={() => edit(booking)} key={booking.id} className={'booking-card ' + booking.color} title={booking.customer + ' · ' + booking.serviceName + ' · ' + t(statuses[booking.status])}
-            style={{ top: position(minutes(booking.time)) + 2, height: Math.max(5, position(startHour * 60 + booking.duration) - 3) }}>
-            <span><b>{timeLabel(booking.time, language)}</b>{booking.status === "completed" && <CheckCircle2 size={13} />}</span>
+            style={{ top: position(start) + 2, height: Math.max(5, position(end) - position(start) - 3) }}>
+            <span><b>{continuation ? t("متابعة من اليوم السابق") : timeLabel(booking.time, language)}</b>{booking.status === "completed" && <CheckCircle2 size={13} />}</span>
             {booking.duration >= 30 && <strong>{booking.customer}</strong>}
             {booking.duration >= 45 && <small>{booking.serviceName}</small>}
           </button>

@@ -14,8 +14,8 @@ export const colorLabels: Record<Color, string> = {
   teal: "فيروزي", indigo: "نيلي", berry: "توتي", slate: "رمادي",
 };
 export const weekdays = ["الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
-export type Service = { id: string; name: string; nameEn?: string; category?: string; description?: string; descriptionEn?: string; duration: number; buffer: number; price: number; color: Color; active?: boolean };
-export type Specialist = { id: string; name: string; serviceIds: string[]; start: string; end: string; days: number[]; active?: boolean; deleted?: boolean };
+export type Service = { id: string; name: string; nameEn?: string; category?: string; description?: string; descriptionEn?: string; duration: number; buffer: number; price: number; color: Color; active?: boolean; archived?: boolean };
+export type Specialist = { id: string; name: string; serviceIds: string[]; start: string; end: string; days: number[]; active?: boolean; deleted?: boolean; allServices?: boolean };
 export type Booking = {
   id: string; date: string; time: string; customer: string; phone: string;
   serviceId: string; specialistId: string; status: Status; source: string;
@@ -23,8 +23,8 @@ export type Booking = {
   services?: BookedService[];
 };
 export type BookedService = Pick<Service, "id" | "name" | "nameEn" | "duration" | "buffer" | "price" | "color">;
-export type Catalog = { services: Service[]; specialists: Specialist[] };
-export type Dashboard = Catalog & { bookings: Booking[]; mode: "firebase" | "demo"; role: "manager" | "reception" };
+export type Catalog = { services: Service[]; specialists: Specialist[]; priceMenuInitialized?: true; initialTeamConfigured?: true };
+export type Dashboard = Catalog & { bookings: Booking[]; carriedBookings?: Booking[]; mode: "firebase" | "demo"; role: "manager" | "reception" };
 export type DateRange = { from: string; to: string };
 export type BookingCount = { id: string; name: string; count: number };
 export type BookingStatistics = {
@@ -38,7 +38,7 @@ export const statisticsPeriodLimit = 90;
 export const onlineBookingDays = 30;
 export const websiteSource = "الموقع";
 export type OnlineCatalog = {
-  services: Omit<Service, "active">[];
+  services: Omit<Service, "active" | "archived">[];
   specialists: Pick<Specialist, "id" | "name" | "serviceIds">[];
 };
 export type OnlineConfirmation = { reference: string; date: string; time: string; serviceName: string; specialistName: string; services?: BookedService[] };
@@ -46,6 +46,14 @@ export const sources = ["الاستقبال", "اتصال هاتفي", "واتس
 
 export function isBookableSpecialist(person: Specialist) {
   return !person.deleted && person.active !== false;
+}
+
+export function providesService(person: Specialist, serviceId: string) {
+  return person.allServices === true || person.serviceIds.includes(serviceId);
+}
+
+export function isBookableService(service: Service) {
+  return !service.archived && service.active !== false && service.duration > 0;
 }
 
 export function bookingServiceIds(booking: Booking) {
@@ -81,6 +89,20 @@ export function dateLabel(date: string, options?: Intl.DateTimeFormatOptions, la
 export function minutes(time: string) {
   const [hour, minute] = time.split(":").map(Number);
   return hour * 60 + minute;
+}
+
+export const dayMinutes = 1440;
+
+// Workdays refer to the date on which the shift begins.
+export function shiftWindows(person: Specialist, date: string) {
+  const start = minutes(person.start);
+  const end = minutes(person.end);
+  const weekday = new Date(date + "T00:00:00Z").getUTCDay();
+  const overnight = end < start;
+  const windows: { start: number; end: number }[] = [];
+  if (overnight && end > 0 && person.days.includes((weekday + 6) % 7)) windows.push({ start: 0, end });
+  if (person.days.includes(weekday)) windows.push({ start, end: end + (overnight ? dayMinutes : 0) });
+  return windows;
 }
 
 export function clock(value: number) {

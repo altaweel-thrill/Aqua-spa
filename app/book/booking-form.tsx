@@ -136,7 +136,7 @@ export default function BookingForm({ initialDate }: { initialDate: string }) {
               setError("");
             }} />
             <span><strong>{serviceTitle(option, language)}</strong>
-              <small>{option.duration > 0 ? `${number.format(option.duration)} ${t("دقيقة")}` : t("المدة غير محددة")}{!bookableIds.has(option.id) && " · " + t("غير متاحة للحجز")}</small>
+              <small>{number.format(option.duration)} {t("دقيقة")}{!bookableIds.has(option.id) && " · " + t("غير متاحة للحجز")}</small>
               {option.description && <small>{(language === "en" ? option.descriptionEn : option.description) ?? option.description}</small>}
             </span>
             <strong>{number.format(option.price)} {t("ر.س")}</strong>

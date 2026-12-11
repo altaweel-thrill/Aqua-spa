@@ -4,7 +4,7 @@ import { FieldPath, getFirestore } from "firebase-admin/firestore";
 import { randomUUID } from "node:crypto";
 import { priceMenu } from "./price-menu";
 import { demoBookings, demoCatalog } from "./demo";
-import { BookedService, Booking, BookingCount, BookingStatistics, Catalog, Color, Dashboard, DateRange, OnlineCatalog, OnlineConfirmation, Service, Specialist, Status, bookingServiceIds, clock, colors, dayOffset, isBookableSpecialist, isCalendarDate, minutes, occupies, onlineBookingDays, sources, statisticsPeriodLimit, statuses, today, websiteSource } from "./model";
+import { BookedService, Booking, BookingCount, BookingStatistics, Catalog, Color, Dashboard, DateRange, OnlineCatalog, OnlineConfirmation, Service, Specialist, Status, bookingServiceIds, clock, colors, dayMinutes, dayOffset, isBookableService, isBookableSpecialist, isCalendarDate, minutes, occupies, onlineBookingDays, providesService, shiftWindows, sources, statisticsPeriodLimit, statuses, today, websiteSource } from "./model";
 
 export class RequestError extends Error {
   constructor(message: string, public status = 400) { super(message); }
@@ -81,24 +81,50 @@ function idValue(value: unknown): string {
 }
 
 const emptyCatalog: Catalog = { services: [], specialists: [] };
+const menuIds = new Set(priceMenu.map(({ id }) => id));
+
+function initializePriceMenu(catalog: Catalog): Catalog {
+  if (catalog.priceMenuInitialized) return catalog;
+
+  const existing = new Map(catalog.services.map((service) => [service.id, service]));
+  return {
+    ...catalog,
+    priceMenuInitialized: true,
+    services: [
+      ...priceMenu.map((service) => existing.get(service.id) ?? service),
+      ...catalog.services.filter(({ id }) => !menuIds.has(id)).map((service) => ({ ...service, archived: true })),
+    ],
+  };
+}
+
+function initializeCatalog(stored: Catalog): Catalog {
+  const catalog = initializePriceMenu(stored);
+  if (catalog.initialTeamConfigured) return catalog;
+
+  const specialists = ["Kiko", "Burni", "Genesis", "Richard"].reduce((team, name) => {
+    const previous = team.find((person) => person.name.trim().toLowerCase() === name.toLowerCase());
+    return upsert<Specialist>(team, {
+      ...previous, id: previous?.id ?? `aqua-staff-${name.toLowerCase()}`, name, serviceIds: previous?.serviceIds ?? [],
+      start: "14:00", end: "02:00", days: [0, 1, 2, 3, 4, 5, 6], active: true, deleted: false, allServices: true,
+    });
+  }, catalog.specialists);
+  return { ...catalog, specialists, initialTeamConfigured: true };
+}
 const unavailable = () => new RequestError("الوقت المختار غير متاح. اختر وقتًا آخر.", 409);
 const slotStep = 15;
 const riyadhTime = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Riyadh", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 export async function readOnlineCatalog(): Promise<OnlineCatalog> {
-  const catalog = mode === "demo" ? demoState().catalog :
+  const stored = mode === "demo" ? demoState().catalog :
     ((await getFirestore(adminApp()).doc("settings/catalog").get()).data() as Catalog | undefined) ?? emptyCatalog;
+  const catalog = initializeCatalog(stored);
   const bookable = catalog.specialists.filter(isBookableSpecialist);
-  const existing = new Set(catalog.services.map(({ id }) => id));
-  const menu = priceMenu.map((service) => catalog.services.find(({ id }) => id === service.id) ?? service);
-  const menuIds = new Set(menu.map(({ id }) => id));
-  const services = [...menu, ...catalog.services.filter(({ id }) => !menuIds.has(id))]
-    .filter((service) => service.active !== false);
-  const activeIds = new Set(services.filter(({ id, duration }) => existing.has(id) && duration > 0).map(({ id }) => id));
+  const services = catalog.services.filter(isBookableService);
+  const activeIds = new Set(services.map(({ id }) => id));
   return {
     services: services.map(({ id, name, nameEn, category, description, descriptionEn, duration, buffer, price, color }) =>
       ({ id, name, nameEn, category, description, descriptionEn, duration, buffer, price, color })),
-    specialists: bookable.map(({ id, name, serviceIds }) => ({ id, name, serviceIds: serviceIds.filter((serviceId) => activeIds.has(serviceId)) }))
+    specialists: bookable.map((person) => ({ id: person.id, name: person.name, serviceIds: [...activeIds].filter((id) => providesService(person, id)) }))
       .filter((person) => person.serviceIds.length > 0),
   };
 }
@@ -116,19 +142,23 @@ function serviceIdsValue(value: unknown[]) {
   return ids;
 }
 
-function onlineSelection(catalog: Catalog, date: string, serviceIds: string[], specialistId: string) {
+function onlineSelection(catalog: Catalog, serviceIds: string[], specialistId: string) {
   const services = serviceIds.map((serviceId) => catalog.services.find(({ id }) => id === serviceId));
   const person = catalog.specialists.find(({ id }) => id === specialistId);
-  const weekday = new Date(date + "T00:00:00Z").getUTCDay();
-  if (!person || !isBookableSpecialist(person) || !person.days.includes(weekday) ||
-    !services.every((service): service is Service => !!service && service.active !== false && service.duration > 0 && person.serviceIds.includes(service.id))) return null;
+  if (!person || !isBookableSpecialist(person) ||
+    !services.every((service): service is Service => !!service && isBookableService(service) && providesService(person, service.id))) return null;
   return { person, duration: services.reduce((total, service) => total + service.duration + service.buffer, 0) };
 }
 
-function overlaps(bookings: Booking[], specialistId: string, start: number, end: number, bookingId?: string) {
+function fitsShift(person: Specialist, date: string, start: number, end: number) {
+  return shiftWindows(person, date).some((window) => start >= window.start && end <= window.end);
+}
+
+function overlaps(bookings: Booking[], date: string, specialistId: string, start: number, end: number, bookingId?: string) {
   return bookings.some((other) => {
     if (other.id === bookingId || other.specialistId !== specialistId || !occupies(other.status)) return false;
-    const otherStart = minutes(other.time);
+    const offset = other.date === date ? 0 : other.date < date ? -dayMinutes : dayMinutes;
+    const otherStart = minutes(other.time) + offset;
     return start < otherStart + other.duration + other.buffer && end > otherStart;
   });
 }
@@ -138,27 +168,41 @@ export async function readOnlineSlots(params: URLSearchParams) {
   const date = onlineDate(params.get("date"), now);
   const serviceIds = serviceIdsValue(params.getAll("serviceId"));
   const specialistId = idValue(params.get("specialistId"));
-  const catalog = await readDashboard(date, "reception");
-  const selection = onlineSelection(catalog, date, serviceIds, specialistId);
+  const { catalog, days } = await readSchedule([dayOffset(date, -1), date, dayOffset(date, 1)]);
+  const selection = onlineSelection(catalog, serviceIds, specialistId);
   const times: string[] = [];
-  if (!selection || catalog.bookings.length >= 500) return { times };
+  if (!selection || (days.get(date)?.length ?? 0) >= 500) return { times };
   const { person, duration } = selection;
   const earliest = date === today(now) ? minutes(riyadhTime.format(now)) + 1 : 0;
-  const shiftStart = Math.max(earliest, minutes(person.start));
-  for (let start = Math.ceil(shiftStart / slotStep) * slotStep; start + duration <= minutes(person.end); start += slotStep) {
-    if (!overlaps(catalog.bookings, specialistId, start, start + duration)) times.push(clock(start));
+  const nearby = [...days.values()].flat();
+  for (const window of shiftWindows(person, date)) {
+    const shiftStart = Math.max(earliest, window.start);
+    for (let start = Math.ceil(shiftStart / slotStep) * slotStep; start < dayMinutes && start + duration <= window.end; start += slotStep) {
+      if (!overlaps(nearby, date, specialistId, start, start + duration)) times.push(clock(start));
+    }
   }
   return { times };
 }
 
 export async function readDashboard(date: string, role: Dashboard["role"]): Promise<Dashboard> {
+  const previousDate = dayOffset(date, -1);
+  const { catalog, days } = await readSchedule([previousDate, date]);
+  const carriedBookings = (days.get(previousDate) ?? []).filter((booking) =>
+    occupies(booking.status) && minutes(booking.time) + booking.duration + booking.buffer > dayMinutes);
+  return { ...catalog, bookings: days.get(date) ?? [], carriedBookings, mode, role };
+}
+
+async function readSchedule(dates: string[]): Promise<{ catalog: Catalog; days: Map<string, Booking[]> }> {
   if (mode === "demo") {
     const demo = demoState();
-    return { ...demo.catalog, bookings: demo.days.get(date) ?? [], mode, role };
+    return { catalog: initializeCatalog(demo.catalog), days: new Map(dates.map((date) => [date, demo.days.get(date) ?? []])) };
   }
   const db = getFirestore(adminApp());
-  const [catalog, day] = await db.getAll(db.doc("settings/catalog"), db.doc("calendarDays/" + date));
-  return { ...(catalog.data() as Catalog | undefined ?? emptyCatalog), bookings: day.data()?.bookings ?? [], mode, role };
+  const [catalog, ...days] = await db.getAll(db.doc("settings/catalog"), ...dates.map((date) => db.doc("calendarDays/" + date)));
+  return {
+    catalog: initializeCatalog((catalog.data() as Catalog | undefined) ?? emptyCatalog),
+    days: new Map(days.map((day) => [day.id, day.data()?.bookings ?? []])),
+  };
 }
 
 export async function readStatistics(fromValue: unknown, toValue: unknown, role: Dashboard["role"]): Promise<BookingStatistics> {
@@ -171,7 +215,7 @@ export async function readStatistics(fromValue: unknown, toValue: unknown, role:
 
   if (mode === "demo") {
     const demo = demoState();
-    return summarizeBookings({ from, to }, demo.catalog, demo.days);
+    return summarizeBookings({ from, to }, initializeCatalog(demo.catalog), demo.days);
   }
 
   const db = getFirestore(adminApp());
@@ -181,7 +225,7 @@ export async function readStatistics(fromValue: unknown, toValue: unknown, role:
     db.collection("calendarDays").where(dayId, ">=", from).where(dayId, "<=", to).select("bookings").get(),
   ]);
   const bookings = new Map<string, Booking[]>(days.docs.map((day) => [day.id, day.data().bookings ?? []]));
-  return summarizeBookings({ from, to }, (catalog.data() as Catalog | undefined) ?? emptyCatalog, bookings);
+  return summarizeBookings({ from, to }, initializeCatalog((catalog.data() as Catalog | undefined) ?? emptyCatalog), bookings);
 }
 
 function summarizeBookings({ from, to }: DateRange, catalog: Catalog, bookings: Map<string, Booking[]>): BookingStatistics {
@@ -220,10 +264,8 @@ function summarizeBookings({ from, to }: DateRange, catalog: Catalog, bookings: 
 }
 
 function updateCatalog(catalog: Catalog, action: string, data: Input): Catalog {
-  if (action === "importPriceMenu") {
-    const ids = new Set(catalog.services.map(({ id }) => id));
-    return { ...catalog, services: [...catalog.services, ...priceMenu.filter(({ id }) => !ids.has(id))] };
-  }
+  catalog = initializeCatalog(catalog);
+  if (action === "importPriceMenu") return catalog;
   if (action === "deleteSpecialist" || action === "restoreSpecialist") {
     const id = idValue(data.id);
     const person = catalog.specialists.find((person) => person.id === id);
@@ -238,6 +280,7 @@ function updateCatalog(catalog: Catalog, action: string, data: Input): Catalog {
   if (action === "service") {
     if (!colors.includes(data.color as Color) || (data.active !== undefined && typeof data.active !== "boolean")) throw invalid();
     const previous = catalog.services.find((service) => service.id === id);
+    if (previous?.archived) throw invalid();
     const nameEn = typeof data.nameEn === "string" && data.nameEn.trim() ? label(data.nameEn) : "";
     const item: Service = {
       ...previous, id, name, ...(data.nameEn !== undefined ? { nameEn } : {}), duration: number(data.duration, 5, 480), buffer: number(data.buffer, 0, 120),
@@ -249,13 +292,16 @@ function updateCatalog(catalog: Catalog, action: string, data: Input): Catalog {
   const previous = catalog.specialists.find((person) => person.id === id);
   if (previous?.deleted) throw new RequestError("الأخصائي غير موجود.", 404);
   if (data.active !== undefined && typeof data.active !== "boolean") throw invalid();
+  if (data.allServices !== undefined && typeof data.allServices !== "boolean") throw invalid();
+  const allServices = data.allServices ?? previous?.allServices ?? false;
   const start = timeValue(data.start);
   const end = timeValue(data.end);
-  if (minutes(start) >= minutes(end) || !Array.isArray(data.serviceIds) || !Array.isArray(data.days)) throw invalid();
+  if (start === end || !Array.isArray(data.serviceIds) || !Array.isArray(data.days)) throw invalid();
   const days = [...new Set(data.days.map((day) => number(day, 0, 6)))];
-  const serviceIds = [...new Set(data.serviceIds.map(idValue))];
-  if (!days.length || !serviceIds.length || serviceIds.some((id) => !catalog.services.some((service) => service.id === id))) throw invalid();
-  const item: Specialist = { id, name, start, end, days, serviceIds, active: data.active ?? previous?.active ?? true };
+  const archivedIds = catalog.services.filter((service) => service.archived && previous?.serviceIds.includes(service.id)).map(({ id }) => id);
+  const serviceIds = [...new Set([...data.serviceIds.map(idValue), ...archivedIds])];
+  if (!days.length || (!allServices && !serviceIds.length) || serviceIds.some((id) => !catalog.services.some((service) => service.id === id))) throw invalid();
+  const item: Specialist = { id, name, start, end, days, serviceIds, allServices, active: data.active ?? previous?.active ?? true };
   return { ...catalog, specialists: upsert(catalog.specialists, item) };
 }
 
@@ -265,7 +311,7 @@ function upsert<T extends { id: string }>(items: T[], item: T) {
   return items.map((existing, position) => position === index ? item : existing);
 }
 
-function updateBooking(catalog: Catalog, existing: Booking[], target: Booking[], date: string, data: Input) {
+function updateBooking(catalog: Catalog, existing: Booking[], nearby: Booking[], date: string, data: Input) {
   const previous = data.id ? existing.find(({ id }) => id === idValue(data.id)) : undefined;
   if (data.id && !previous) throw new RequestError("الموعد غير موجود.", 404);
   if (typeof data.status !== "string" || !Object.hasOwn(statuses, data.status)) throw invalid();
@@ -275,7 +321,7 @@ function updateBooking(catalog: Catalog, existing: Booking[], target: Booking[],
     if (!occupies(item.status)) return;
     const start = minutes(item.time);
     const end = start + item.duration + item.buffer;
-    if (overlaps(target, item.specialistId, start, end, item.id)) throw conflict();
+    if (overlaps(nearby, date, item.specialistId, start, end, item.id)) throw conflict();
   };
   if (data.action === "status" && previous) {
     const item = { ...previous, status };
@@ -288,10 +334,10 @@ function updateBooking(catalog: Catalog, existing: Booking[], target: Booking[],
   const specialist = catalog.specialists.find(({ id }) => id === data.specialistId);
   const services = serviceIds.map((id) => catalog.services.find((service) => service.id === id));
   if (!services.every((service): service is Service => !!service && service.duration > 0)) throw invalid();
-  if (!sameServices && services.some((service) => service.active === false && !previousIds.includes(service.id))) {
+  if (!sameServices && services.some((service) => !isBookableService(service) && !previousIds.includes(service.id))) {
     throw new RequestError("الخدمة غير نشطة. اختر خدمة أخرى.", 409);
   }
-  if (!specialist || !serviceIds.every((id) => specialist.serviceIds.includes(id) || (sameServices && previous?.specialistId === specialist.id))) {
+  if (!specialist || !serviceIds.every((id) => providesService(specialist, id) || (sameServices && previous?.specialistId === specialist.id))) {
     throw new RequestError("اختر أخصائيًا يقدم كل الخدمات المحددة.");
   }
   const time = timeValue(data.time);
@@ -311,8 +357,7 @@ function updateBooking(catalog: Catalog, existing: Booking[], target: Booking[],
   if (!sameSlot && !isBookableSpecialist(specialist)) {
     throw new RequestError("الأخصائي غير متاح للحجز. اختر أخصائيًا نشطًا.", 409);
   }
-  const weekday = new Date(date + "T00:00:00Z").getUTCDay();
-  if (!sameSlot && (!specialist.days.includes(weekday) || start < minutes(specialist.start) || end > minutes(specialist.end))) {
+  if (!sameSlot && !fitsShift(specialist, date, start, end)) {
     throw new RequestError("الوقت خارج دوام الأخصائي أو لا يكفي لمدة الجلسة والتجهيز.");
   }
   const phone = phoneValue(data.phone);
@@ -341,7 +386,7 @@ export async function createOnlineBooking(data: Input): Promise<OnlineConfirmati
   const customer = label(data.customer);
   const phone = phoneValue(label(data.phone, 20).replace(/[٠-٩۰-۹]/g, (digit) => String(digit.charCodeAt(0) & 15)));
 
-  return writeBookingDay(date, date, (catalog, _original, target) => {
+  return writeBookingDay(date, date, (catalog, _original, target, nearby) => {
     const person = catalog.specialists.find(({ id }) => id === specialistId);
     const matching = target.find((item) => item.time === time && item.specialistId === specialistId &&
       bookingServiceIds(item).length === serviceIds.length && bookingServiceIds(item).every((id, index) => id === serviceIds[index]) &&
@@ -352,11 +397,11 @@ export async function createOnlineBooking(data: Input): Promise<OnlineConfirmati
     onlineDate(date, now);
     const start = minutes(time);
     if (start % slotStep !== 0 || (date === today(now) && start <= minutes(riyadhTime.format(now))) || target.length >= 500) throw unavailable();
-    const selection = onlineSelection(catalog, date, serviceIds, specialistId);
-    if (!selection || start < minutes(selection.person.start) || start + selection.duration > minutes(selection.person.end) ||
-      overlaps(target, specialistId, start, start + selection.duration)) throw unavailable();
+    const selection = onlineSelection(catalog, serviceIds, specialistId);
+    if (!selection || !fitsShift(selection.person, date, start, start + selection.duration) ||
+      overlaps(nearby, date, specialistId, start, start + selection.duration)) throw unavailable();
 
-    const booking = updateBooking(catalog, target, target, date, { action: "booking", status: "confirmed", source: websiteSource, time, serviceIds, specialistId, customer, phone });
+    const booking = updateBooking(catalog, target, nearby, date, { action: "booking", status: "confirmed", source: websiteSource, time, serviceIds, specialistId, customer, phone });
     return { next: [...target, booking], result: onlineConfirmation(booking, selection.person.name) };
   });
 }
@@ -386,9 +431,9 @@ export async function mutate(data: Input, role: Dashboard["role"]) {
   const date = dateValue(data.date);
   const originalDate = dateValue(data.id ? data.originalDate ?? date : date);
   if (action === "status" && (!data.id || date !== originalDate)) throw invalid();
-  await writeBookingDay(date, originalDate, (catalog, existing, target) => {
+  await writeBookingDay(date, originalDate, (catalog, existing, target, nearby) => {
     if (target.length >= 500 && !target.some(({ id }) => id === data.id)) throw new RequestError("تم بلوغ حد حجوزات اليوم.");
-    const item = updateBooking(catalog, existing, target, date, data);
+    const item = updateBooking(catalog, existing, nearby, date, data);
     return {
       next: upsert(target, item),
       previous: existing.filter(({ id }) => id !== item.id),
@@ -397,29 +442,31 @@ export async function mutate(data: Input, role: Dashboard["role"]) {
   });
 }
 
-function writeBookingDay<T>(date: string, originalDate: string, update: (catalog: Catalog, existing: Booking[], target: Booking[]) => {
+function writeBookingDay<T>(date: string, originalDate: string, update: (catalog: Catalog, existing: Booking[], target: Booking[], nearby: Booking[]) => {
   next?: Booking[]; previous?: Booking[]; result: T;
 }): Promise<T> | T {
   const sameDay = date === originalDate;
+  const nearbyDates = [dayOffset(date, -1), date, dayOffset(date, 1)];
+  const dates = [...new Set([...nearbyDates, originalDate])];
+  const apply = (catalog: Catalog, dayBookings: (date: string) => Booking[]) =>
+    update(initializeCatalog(catalog), dayBookings(originalDate), dayBookings(date), nearbyDates.flatMap(dayBookings));
 
   if (mode === "demo") {
     const demo = demoState();
-    const target = demo.days.get(date) ?? [];
-    const { next, previous, result } = update(demo.catalog, demo.days.get(originalDate) ?? [], target);
+    const { next, previous, result } = apply(demo.catalog, (date) => demo.days.get(date) ?? []);
     if (next) demo.days.set(date, next);
     if (!sameDay && previous) demo.days.set(originalDate, previous);
     return result;
   }
   const db = getFirestore(adminApp());
   const catalogRef = db.doc("settings/catalog");
-  const dayRef = db.doc("calendarDays/" + date);
-  const originalRef = db.doc("calendarDays/" + originalDate);
+  const refs = new Map(dates.map((date) => [date, db.doc("calendarDays/" + date)] as const));
   return db.runTransaction(async (tx) => {
-    const [catalog, target, original] = await tx.getAll(catalogRef, dayRef, ...(!sameDay ? [originalRef] : []));
-    const data = target.data()?.bookings ?? [];
-    const { next, previous, result } = update((catalog.data() as Catalog | undefined) ?? emptyCatalog, original ? original.data()?.bookings ?? [] : data, data);
-    if (next) tx.set(dayRef, { bookings: next });
-    if (!sameDay && previous) tx.set(originalRef, { bookings: previous });
+    const [catalog, ...snapshots] = await tx.getAll(catalogRef, ...refs.values());
+    const days = new Map<string, Booking[]>(snapshots.map((day) => [day.id, day.data()?.bookings ?? []]));
+    const { next, previous, result } = apply((catalog.data() as Catalog | undefined) ?? emptyCatalog, (date) => days.get(date) ?? []);
+    if (next) tx.set(refs.get(date)!, { bookings: next });
+    if (!sameDay && previous) tx.set(refs.get(originalDate)!, { bookings: previous });
     return result;
   });
 }
